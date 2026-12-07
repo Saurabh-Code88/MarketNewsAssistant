@@ -13,6 +13,7 @@ from app.database import Database
 from app.intelligence import analyze, polarity
 from app.reconciliation import number, published_key, reconcile
 from app.schemas import ChatResult, Company
+from app.llm import understand
 
 
 def normalize(text: str) -> str:
@@ -161,7 +162,27 @@ def respond(database: Database, session_id: str, message: str) -> ChatResult:
     pending = state.pop("delete", None)
     clarification = state.pop("clarification", None)
 
-    def finish(intent, reply, targets=None, ids=None, confirmation=False, deleted=None):
+    def finish(intent, reply, targets=None, ids=None, confirmation=False, deleted=None, assist=False):
+        # Only deterministic uncertainty reaches this path. Never re-enter routing
+        # with model text: accepted routes can call read-only summaries only.
+        allowed = tickers or state.get("tickers", [])
+        news_query = re.search(r"\b(?:news|business|corporate|outlook|headwinds|tailwinds|briefing|performance|developments|faring|headlines|overview|pulse)\b", message, re.I)
+        action = re.search(r"\b(?:delete|remove|erase|purge|wipe|destroy|clear|reset|confirm|yes|no|cancel|haan|nahin|nahi|hatao|mitao|execute|sql|database|drop|truncate|alter|insert|grant|revoke|buy|sell|invest|recommend\w*)\b", message, re.I)
+        if assist and not (ambiguous or pending or clarification or action) and news_query and allowed:
+            route = understand(message, companies, allowed)
+            if route and (not tickers or set(route.tickers) == set(tickers)):
+                parts, supporting = [], []
+                for ticker in route.tickers:
+                    if database.is_deleted(ticker):
+                        parts.append(f"{names[ticker]}: no stored news (deleted).")
+                    else:
+                        summary, evidence = summarize(ticker, companies, articles, route.intent in {"sentiment", "compare"})
+                        parts.append(summary)
+                        supporting.extend(evidence)
+                state["tickers"] = route.tickers
+                database.save_chat_state(session_id, state)
+                return ChatResult(intent=route.intent, tickers=route.tickers, reply="\n".join(parts),
+                                  article_ids=sorted(set(supporting)))
         database.save_chat_state(session_id, state, deleted)
         return ChatResult(intent=intent, tickers=targets or [], reply=reply,
                           article_ids=sorted(set(ids or [])), needs_confirmation=confirmation)
@@ -206,13 +227,13 @@ def respond(database: Database, session_id: str, message: str) -> ChatResult:
             if intent == "delete" or SENTIMENT.search(message) or text in {"what happened", "news", "timeline"}:
                 state["clarification"] = {"tickers": [c.ticker for c in companies], "intent": intent}
                 return finish("clarify", "Which company do you mean?")
-            return finish("out_of_scope", "I cover news for companies in the feed only.")
+            return finish("out_of_scope", "I cover news for companies in the feed only.", assist=True)
     # Explicitly unrelated requests must not borrow old conversation context.
     if not (QUERY.search(message) or SENTIMENT.search(message) or DELETE.search(message) or
             FOLLOWUP.search(message) or text in {normalize(c.name) for c in companies} or
             text in {normalize(a) for c in companies for a in c.aliases} or
             text.upper() in {c.ticker for c in companies} or clarification):
-        return finish("out_of_scope", "I cover company news, sentiment, comparisons and deletion only.")
+        return finish("out_of_scope", "I cover company news, sentiment, comparisons and deletion only.", assist=True)
     state["tickers"] = tickers
     if intent == "delete":
         if len(tickers) != 1:
