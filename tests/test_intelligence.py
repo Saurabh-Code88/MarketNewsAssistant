@@ -204,3 +204,30 @@ def test_supplied_dataset(tmp_path):
             for item in response.json()["articles"]:
                 assert latest[item["article_id"]].status == "published"
                 assert item["quote"] in outputs[item["article_id"]].cleaned_body
+
+
+def test_consequences_attach_but_independent_other_survives(companies):
+    result = analyze(news("A fire broke out at Alpine Foods plant. No injuries were reported but production has stopped."), companies)
+    assert [e.event_type for e in result.events] == ["fire"]
+    assert "No injuries" in result.events[0].evidence and "production has stopped" in result.events[0].evidence
+    result = analyze(news("Alpine Foods recalled 40 units. Shares fell sharply."), companies)
+    assert [e.event_type for e in result.events] == ["recall"]
+    assert "Shares fell sharply" in result.events[0].evidence
+    result = analyze(news("Alpine Foods opened a depot. Alpine Foods appointed a new director."), companies)
+    assert [e.event_type for e in result.events] == ["other", "other"]
+
+
+def test_results_metrics_one_report_not_different_periods(companies):
+    result = analyze(news("Alpine Foods sales rose to a record high, but profit fell because of costs."), companies)
+    assert len(result.events) == 1 and result.events[0].event_type == "results"
+    assert "sales rose" in result.events[0].evidence and "profit fell" in result.events[0].evidence
+    assert result.sentiments["ALF"][0] == "mixed"
+    separate = analyze(news("Alpine Foods profit rose in Q1, but profit fell in Q2."), companies)
+    assert len(separate.events) == 2
+
+
+def test_simple_table_supplements_results_not_new_event(companies):
+    result = analyze(news("<p>Alpine Foods published quarterly results on Friday.</p><table><tr><td>Quarter</td><td>Revenue (crore)</td></tr><tr><td>Q2</td><td>765</td></tr></table>"), companies)
+    assert len(result.events) == 1
+    assert result.events[0].value == 765
+    assert result.events[0].quantities[0].unit == "crore"

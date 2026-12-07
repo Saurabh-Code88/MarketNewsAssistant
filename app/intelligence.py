@@ -191,10 +191,14 @@ def analyze(article: Article, companies: list[Company]) -> Intelligence:
         for end in boundaries + [len(segment)]:
             body_clauses.append(segment[last:end].strip())
             last = end
+    position = 0
     for clause in body_clauses:
+        clause_start = body.find(clause, position)
+        position = clause_start + len(clause)
         if INSTRUCTION.search(clause):
             continue
         subjects = identify(clause, companies, previous or context)
+        explicit_subjects = bool(subjects)
         if not subjects:
             # Inherit only unambiguous discourse context, not a competing alias.
             has_alias = any(matches(a, clause) for c in companies for a in c.aliases if a)
@@ -224,6 +228,11 @@ def analyze(article: Article, companies: list[Company]) -> Intelligence:
             qs = quantities(clause[match.end():end])
             if not qs:
                 qs = quantities(clause[:start])
+            # One unambiguous financial table column can declare its unit before
+            # the amount. Do not guess alignment in multi-column tables.
+            header_units = re.findall(r"\b(?:revenue|profit|sales)\s*\((crore|lakh|million|billion)\)", clause, re.I)
+            if kind == "results" and len(header_units) == len(qs) == 1 and qs[0].unit is None:
+                qs[0].unit = header_units[0].lower()
             corrected = bool(re.search(r"\b(?:correction|corrected|revised|instead of|rather than)\b", clause, re.I))
             chosen = qs[0] if qs else None
             if corrected:
@@ -240,11 +249,34 @@ def analyze(article: Article, companies: list[Company]) -> Intelligence:
                 except ValueError:
                     explicit_date = None
             for ticker in subjects:
+                prior = next((e for e in reversed(events) if e.ticker == ticker), None)
+                # Contrasting metrics in one sentence describe one results report.
+                if kind == "results" and prior and prior.event_type == kind:
+                    prior_start = body.find(prior.evidence)
+                    gap = body[prior_start + len(prior.evidence):clause_start]
+                    periods = r"\b(?:Q[1-4]|January|February|March|April|May|June|July|August|September|October|November|December|20\d{2})\b"
+                    old_periods = {m.lower() for m in re.findall(periods, prior.evidence, re.I)}
+                    new_periods = {m.lower() for m in re.findall(periods, clause, re.I)}
+                    different_periods = bool(old_periods and new_periods and old_periods != new_periods)
+                    linked_metrics = re.fullmatch(r"[ ,]*(?:but|and|whereas|while|lekin|magar)[ ,]*", gap)
+                    table_supplement = (not explicit_subjects and prior.value is None and header_units and
+                                        re.search(r"\b(?:published|announced|reported) (?:quarterly|annual) results\b", prior.evidence, re.I))
+                    if not different_periods and (linked_metrics or table_supplement):
+                        prior.evidence = body[prior_start:position]
+                        prior.quantities.extend(qs)
+                        if prior.value is None and chosen:
+                            prior.value = chosen.value
+                        continue
                 events.append(EventCandidate(ticker, article.id, kind, status,
                     chosen.value if chosen else None, date, clause, article.version,
                     article.source, headline, "explicit" if explicit_date else "publication", qs, corrected))
         if not triggers:
             for ticker in subjects:
+                prior = next((e for e in reversed(events) if e.ticker == ticker), None)
+                consequence = re.match(r"^(?:shares?\s+(?:fell|rose|declined)|no injuries\b|production\s+(?:has |was |is )?(?:stopped|halted)|operations\s+(?:were |are )?(?:halted|suspended))", clause, re.I)
+                if not explicit_subjects and prior and prior.event_type != "other" and consequence:
+                    prior.evidence = body[body.find(prior.evidence):position]
+                    continue
                 events.append(EventCandidate(ticker, article.id, "other", status, None,
                     datetime.fromisoformat(article.published_at).date().isoformat(), clause,
                     article.version, article.source, headline))

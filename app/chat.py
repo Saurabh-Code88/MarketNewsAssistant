@@ -6,11 +6,12 @@ define physical ownership of multi-company articles. Exclusions survive reingest
 until reset. Session state and a confirmed exclusion are committed together.
 """
 import re
+from datetime import date, datetime
 from difflib import SequenceMatcher
 
 from app.database import Database
-from app.intelligence import analyze
-from app.reconciliation import reconcile
+from app.intelligence import analyze, polarity
+from app.reconciliation import number, published_key, reconcile
 from app.schemas import ChatResult, Company
 
 
@@ -82,10 +83,80 @@ QUERY = re.compile(r"\b(?:what|happened|news|timeline|update|about|compare|versu
 FOLLOWUP = re.compile(r"\b(?:it|its|them|their|they|this company|that company|same company|iska|uska|iske|unke|and|aur)\b", re.I)
 
 
+def contextual_sentiment(text: str) -> bool:
+    """Only generic sentiment vocabulary may inherit an unnamed news subject."""
+    vocabulary = set("is are was were the this that these those it its they their them news report reports development developments update updates good bad positive negative mixed neutral sentiment how what does do did look looks seem seems very really so overall for us and or any a an to of about recent latest more less aur kaisa kaisi hai achha accha bura".split())
+    return bool(SENTIMENT.search(text)) and set(text.split()) <= vocabulary
+
+
+def summarize(ticker, companies, articles, sentiment=False):
+    """One fact per reconciled event; raw superseded quotes stay in sentiment API."""
+    company = next(c for c in companies if c.ticker == ticker)
+    events = reconcile(articles, companies, ticker)
+    if not events:
+        return f"{company.name}: no stored news.", []
+    candidates = [(a, e) for a in articles for e in analyze(a, companies).events if e.ticker == ticker]
+    labels = {"results": "financial results", "recall": "recall", "order_win": "new order",
+              "regulatory": "regulatory development", "layoffs": "layoffs", "acquisition": "acquisition",
+              "fire": "fire", "other": "development"}
+    lines, ids, signs = [], [], set()
+    visible = events[-5:]
+    for event in visible:
+        supporting = [(a, e) for a, e in candidates if a.id in event.article_ids and e.event_type == event.event_type]
+        valued = [(a, e) for a, e in supporting if number(e)[0] == event.value]
+        pool = valued if event.value is not None and valued else supporting
+        a, candidate = max(pool, key=lambda pair: (pair[1].corrected, published_key(pair[0]), pair[1].evidence))
+        heading = labels[event.event_type]
+        if event.event_type == "regulatory":
+            if re.search(r"\bapproval\b", candidate.evidence, re.I):
+                heading = "regulatory approval"
+            elif re.search(r"\blawsuit\b", candidate.evidence, re.I):
+                heading = "lawsuit"
+            elif re.search(r"\bprobe\b", candidate.evidence, re.I):
+                heading = "regulatory investigation"
+        elif event.event_type == "other":
+            heading = candidate.evidence.rstrip(". ")
+        if event.value is not None:
+            unit = next((q.unit for q in candidate.quantities if q.value == candidate.value), None)
+            family = number(candidate)[1]
+            if family and family.startswith("money:"):
+                currency = family.removeprefix("money:")
+                unit = (currency + " " if currency != "unspecified" else "") + "crore"
+            connector = " affecting " if event.event_type in {"recall", "layoffs"} and unit else " worth " if event.event_type == "order_win" and family and family.startswith("money:") else ", reported figure: "
+            heading += connector + f"{event.value:,.12g}" + (f" {unit}" if unit else "")
+            if candidate.corrected:
+                heading += " (corrected figure)"
+        stamp = date.fromisoformat(event.date).strftime("%d %b %Y").lstrip("0")
+        if event.status == "denied":
+            status_article = max((article for article, e in supporting if e.status == event.status), key=published_key)
+            denied_on = datetime.fromisoformat(status_article.published_at).strftime("%d %b %Y").lstrip("0")
+            detail = f"The reported {heading} was denied ({denied_on} report)."
+            stamp = "First reported " + stamp
+            sign = set()
+        elif event.status == "rumour":
+            detail = f"Unconfirmed report of {heading}; not a confirmed development."
+            sign = set()
+        else:
+            detail = heading[0].upper() + heading[1:] + "."
+            text = candidate.evidence
+            for term in (company.name, company.ticker, *company.aliases):
+                text = re.sub(r"(?<!\w)" + re.escape(term) + r"(?!\w)", "", text, flags=re.I) if term else text
+            sign = polarity(text, event.status)
+        signs.update(sign)
+        prefix = ("Mixed" if len(sign) == 2 else next(iter(sign), "neutral").capitalize()) + ": " if sentiment and event.status == "confirmed" else ""
+        lines.append(f"- {stamp}: {prefix}{detail}")
+        ids.extend(event.article_ids)
+    overview = ("Mixed news" if len(signs) == 2 else next(iter(signs), "neutral").capitalize() + " news") + "." if sentiment else "Recent developments."
+    if len(events) > len(visible):
+        overview += " Showing the latest five events."
+    return f"{company.name}: {overview}\n" + "\n".join(lines), ids
+
+
 def respond(database: Database, session_id: str, message: str) -> ChatResult:
     companies, articles = database.intelligence_inputs()
     state = database.chat_state(session_id)
     text = normalize(message)
+    names = {c.ticker: c.name for c in companies}
     tickers, ambiguous = resolve(message, companies)
     pending = state.pop("delete", None)
     clarification = state.pop("clarification", None)
@@ -103,11 +174,14 @@ def respond(database: Database, session_id: str, message: str) -> ChatResult:
         return finish("cancelled" if pending else "clarify", "Deletion cancelled." if pending else "There is no pending deletion.", [pending] if pending else [])
     if text in {"yes", "yes please", "confirm", "haan", "ha", "han"}:
         if pending:
-            return finish("delete", f"Deleted {pending} from company news views.", [pending], deleted=pending)
+            return finish("delete", f"Deleted news for {names.get(pending, pending)} from company views.", [pending], deleted=pending)
         return finish("clarify", "There is no pending deletion to confirm.")
     intent = "delete" if DELETE.search(message) else "sentiment" if SENTIMENT.search(message) else "timeline"
     if clarification:
         choices = clarification["tickers"]
+        if not tickers and contextual_sentiment(text):
+            state["clarification"] = {"tickers": choices, "intent": "sentiment"}
+            return finish("clarify", "Which company do you mean: " + ", ".join(names[t] for t in choices) + "?", choices)
         if not tickers:
             # Sector/name fragments such as 'the bank one' can resolve a pending choice.
             selected = [c.ticker for c in companies if c.ticker in choices and
@@ -120,11 +194,11 @@ def respond(database: Database, session_id: str, message: str) -> ChatResult:
                 tickers = sorted(set(tickers + clarification["compare_with"]))
     if ambiguous:
         state["clarification"] = {"tickers": tickers, "intent": intent}
-        return finish("clarify", "Which company do you mean: " + ", ".join(tickers) + "?", tickers)
+        return finish("clarify", "Which company do you mean: " + ", ".join(names[t] for t in tickers) + "?", tickers)
     if not tickers:
         unknown_subject = re.search(r"\b(?:about|happened to|news for|sentiment for)\s+(?!it\b|them\b|that company\b|this company\b)\w+", text)
-        contextual = re.search(r"\b(?:it|its|them|their|they|this company|that company|iska|uska|iske|unke)\b", text)
-        if unknown_subject or (not contextual and re.search(r"^(?:is|are)\s+\w+(?:\s+\w+)*\s+(?:good|bad|positive|negative)\b", text)):
+        contextual = contextual_sentiment(text) or re.search(r"\b(?:it|its|them|their|they|this company|that company|iska|uska|iske|unke)\b", text)
+        if unknown_subject or (not contextual and re.search(r"^(?:how (?:good|bad|positive|negative) )?(?:is|are)\s+\w+(?:\s+\w+)*\s+(?:news|good|bad|positive|negative)\b", text)):
             return finish("out_of_scope", "That company is not in the feed.")
         if not unknown_subject and (contextual or text in {"delete", "remove", "timeline", "sentiment", "good or bad", "and news", "aur batao"}):
             tickers = state.get("tickers", [])
@@ -145,7 +219,7 @@ def respond(database: Database, session_id: str, message: str) -> ChatResult:
             state["clarification"] = {"tickers": tickers, "intent": "delete"}
             return finish("clarify", "Please choose one company to delete.", tickers)
         state["delete"] = tickers[0]
-        return finish("delete", f"Delete news for {tickers[0]}? Reply yes to confirm or no to cancel.", tickers, confirmation=True)
+        return finish("delete", f"Delete news for {names[tickers[0]]}? Reply yes to confirm or no to cancel.", tickers, confirmation=True)
     if len(tickers) > 1:
         intent = "compare"
     elif re.search(r"\b(?:compare|versus|vs)\b", message, re.I):
@@ -154,22 +228,9 @@ def respond(database: Database, session_id: str, message: str) -> ChatResult:
     replies, ids = [], []
     for ticker in tickers:
         if database.is_deleted(ticker):
-            replies.append(f"{ticker}: no stored news (deleted).")
+            replies.append(f"{names[ticker]}: no stored news (deleted).")
             continue
-        if intent in {"sentiment", "compare"}:
-            evidence = [(a.id, analyze(a, companies).sentiments.get(ticker)) for a in articles]
-            evidence = [(id, result) for id, result in evidence if result]
-            evidence = evidence[-3:]
-            if not evidence:
-                replies.append(f"{ticker}: no stored news.")
-            else:
-                replies.append(f"{ticker}: " + "; ".join(f'{label}: "{quote}"' for _, (label, quote) in evidence))
-                ids.extend(id for id, _ in evidence)
-        else:
-            events = reconcile(articles, companies, ticker)
-            events = events[-5:]
-            replies.append(f"{ticker}: " + ("; ".join(
-                f'{e.date} {e.event_type} ({e.status})' + (f', value {e.value:g}' if e.value is not None else "")
-                for e in events) if events else "no stored news."))
-            ids.extend(id for e in events for id in e.article_ids)
+        reply, supporting = summarize(ticker, companies, articles, intent in {"sentiment", "compare"})
+        replies.append(reply)
+        ids.extend(supporting)
     return finish(intent, "\n".join(replies), tickers, ids)

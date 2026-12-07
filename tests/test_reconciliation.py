@@ -147,6 +147,11 @@ def test_supplied_timeline(tmp_path):
         assert recall[0]["article_ids"] == ["n003", "n005", "n008"]
         assert len(acquisition) == 1 and acquisition[0]["status"] == "denied"
         assert acquisition[0]["article_ids"] == ["n009", "n014"]
+        assert not any(e["event_type"] == "other" for e in client.get("/companies/KOVM/timeline").json()["events"])
+        foods = client.get("/companies/ZENF/timeline").json()["events"]
+        assert [e["event_type"] for e in foods] == ["results", "fire", "regulatory", "results"]
+        grid_results = [e for e in client.get("/companies/NIMG/timeline").json()["events"] if e["event_type"] == "results"]
+        assert len(grid_results) == 1 and grid_results[0]["value"] == 482
         print("Supplied recall:", json.dumps(recall))
         print("Supplied acquisition:", json.dumps(acquisition))
     for company in companies:
