@@ -4,6 +4,7 @@ Usage: python evaluation/run_eval.py
 Exit 1 means retained evaluation failures, not a runner error.
 """
 import html
+import argparse
 import json
 import math
 import os
@@ -40,6 +41,15 @@ def cleaned(body):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Run fixed evaluation oracles without modifying application data.")
+    outputs = parser.add_mutually_exclusive_group()
+    outputs.add_argument("--output-dir", type=Path, help="Write fresh results here (default: evaluation/latest).")
+    outputs.add_argument("--update-baseline", action="store_true", help="Explicitly replace recorded baseline and clear its old verification metadata; revalidation is then required.")
+    args = parser.parse_args()
+    output_dir = (ROOT / "evaluation") if args.update_baseline else (args.output_dir or ROOT / "evaluation/latest").resolve()
+    if not args.update_baseline and output_dir == (ROOT / "evaluation").resolve():
+        parser.error("Use --update-baseline to replace the recorded baseline.")
+    output_dir.mkdir(parents=True, exist_ok=True)
     chat_spec = read("evaluation/chat_cases.json")
     article_spec = read("evaluation/article_cases.json")
     supplied = read("feed/data.json")
@@ -188,17 +198,17 @@ def main():
                         for r in results["articles"] for ticker, label in r["expected"].get("sentiments", {}).items()]
     results["metrics"]["article_sentiment_accuracy"] = sum(sentiment_checks) / len(sentiment_checks)
     results["metrics"]["evidence_quote_validity"] = results["quote_validation"]["valid"] / results["quote_validation"]["checked"]
-    (ROOT / "evaluation/results.json").write_text(json.dumps(results, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-    write_report(results)
+    (output_dir / "results.json").write_text(json.dumps(results, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    write_report(results, output_dir)
     print(json.dumps({"summary": results["summary"], "metrics": results["metrics"],
                       "latency_ms": {k: results["performance"][k] for k in ("median_ms", "p95_ms", "max_ms")}}, indent=2))
     return int(any(r["failed"] for r in results["summary"].values()))
 
 
-def write_report(results):
+def write_report(results, output_dir=ROOT / "evaluation"):
     p = results["performance"]
     lines = ["# Formal evaluation and submission audit", "", f"Measured UTC: {results['measured_at_utc']}", "",
-             "Run `python evaluation/run_eval.py` from the project root. Exit 1 means retained failing cases. Results and this report are overwritten; application databases are temporary and removed. LLM is forcibly disabled before application imports.", "",
+             "Run `python evaluation/run_eval.py` from the project root. Exit 1 means retained failing cases. Fresh output defaults to ignored evaluation/latest; recorded baseline results/verification are preserved. --update-baseline explicitly replaces the baseline and clears old verification; revalidation is required. Application databases are temporary and removed. LLM is forcibly disabled before imports.", "",
              "## Fixed-oracle results", "", "Expectations were hand-authored before running the implementation. No expected answers are inferred from application output. Supplied fixtures supplement independent synthetic companies/articles. Exact quotes use a separate HTML-cleaning oracle.", ""]
     for kind, counts in results["summary"].items():
         lines.append(f"- {kind}: {counts['passed']} passed / {counts['failed']} failed / {counts['total']} total.")
@@ -214,10 +224,11 @@ def write_report(results):
               f"Median **{p['median_ms']:.3f} ms**, P95 **{p['p95_ms']:.3f} ms**, maximum **{p['max_ms']:.3f} ms**.", "", p["method"], "",
               "Environment: `" + json.dumps(p["environment"]) + "`.", "",
               "Actual keyless API cost: **USD 0**, zero LLM requests. No provider latency, cost, quality, or authenticated compatibility was measured. Adapters have mock coverage only. Small-fixture latency must not be extrapolated to 100,000 articles.", ""]
-    lines += AUDIT.strip().splitlines()
+    relative_root = os.path.relpath(ROOT, output_dir).replace(os.sep, "/")
+    lines += AUDIT.strip().replace("](../", "](" + relative_root + "/").splitlines()
     if results.get("verification"):
         lines += ["", "```json", json.dumps(results["verification"], indent=2), "```"]
-    (ROOT / "evaluation/RESULTS.md").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    (output_dir / "RESULTS.md").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
 AUDIT = """
@@ -253,11 +264,11 @@ No demonstrated high-priority defect requiring an implementation change was foun
 
 ## Remaining submission documentation
 
-The original README also requests a NOTES.md covering decisions, LLM policy, an AI mistake, 100,000-article limits, cost and latency. That file is absent, and the original README remains an assignment brief rather than a full backend setup/architecture guide. These submission-documentation items remain outstanding; this session intentionally changes only the requested evaluation deliverables. Docker is preferred by the original brief, not mandatory.
+The Session 07 audit recorded missing submission notes and setup documentation. Session 08 supplies [engineering notes](../NOTES.md), a [setup/architecture README](../README.md), and Docker packaging, while preserving the [original brief](../ASSIGNMENT.md). The historical baseline is not rewritten to imply those files existed during Session 07. Docker runtime validation remains dependent on an available daemon.
 
 ## Final verification record
 
-Final verification is recorded separately after running the commands, not inferred from evaluation outcomes. Rerunning this runner clears that separately recorded verification rather than claiming stale checks passed.
+Final verification is recorded separately after running the commands, not inferred from evaluation outcomes. Fresh runs have empty verification metadata and do not touch the baseline. Only --update-baseline clears the baseline's old verification and requires revalidation.
 """
 
 

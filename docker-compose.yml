@@ -1,0 +1,34 @@
+services:
+  feed:
+    build: .
+    image: market-news-assistant:local
+    command: ["python", "feed/server.py"]
+    ports:
+      - "127.0.0.1:9000:9000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; r=urllib.request.Request('http://127.0.0.1:9000/v1/companies', headers={'X-Api-Key':'demo-key'}); urllib.request.urlopen(r, timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+  backend:
+    build: .
+    image: market-news-assistant:local
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      DATABASE_PATH: /data/news.sqlite3
+      FEED_API_KEY: demo-key
+      LLM_ENABLED: ${LLM_ENABLED:-false}
+      LLM_PROVIDER: ${LLM_PROVIDER:-auto}
+      LLM_MODEL: ${LLM_MODEL:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    volumes:
+      - news-data:/data
+    depends_on:
+      feed:
+        condition: service_healthy
+
+volumes:
+  news-data:
