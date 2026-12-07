@@ -1,4 +1,4 @@
-from threading import Lock
+﻿from threading import Lock
 
 from fastapi import FastAPI, HTTPException
 
@@ -18,7 +18,7 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
     settings = settings or Settings()
     database = Database(settings.database_path)
     lock = Lock()
-    api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    api = FastAPI(title="Market News Assistant", version="1.0.0")
 
     @api.post("/reset")
     def reset():
@@ -69,3 +69,4 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
 
 
 app = create_app()
+
