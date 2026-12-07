@@ -55,3 +55,14 @@ class IngestRequest(BaseModel):
 class IngestResult(BaseModel):
     stored: int
     rejected: list[str]
+
+
+class SentimentEvidence(BaseModel):
+    article_id: str
+    sentiment: Literal["positive", "negative", "neutral", "mixed"]
+    quote: str
+
+
+class SentimentResult(BaseModel):
+    ticker: str
+    articles: list[SentimentEvidence]

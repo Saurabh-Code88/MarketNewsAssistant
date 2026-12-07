@@ -55,3 +55,13 @@ class Database:
         with self.connection() as conn:
             conn.execute("DELETE FROM articles")
             conn.execute("DELETE FROM companies")
+
+    def intelligence_inputs(self) -> tuple[list[Company], list[Article]]:
+        with self.connection() as conn:
+            conn.execute("BEGIN")
+            companies = [Company(ticker=t, name=n, aliases=json.loads(a))
+                         for t, n, a in conn.execute("SELECT ticker, name, aliases FROM companies")]
+            conn.row_factory = sqlite3.Row
+            articles = [Article.model_validate(dict(row)) for row in conn.execute(
+                "SELECT * FROM articles WHERE status = ? ORDER BY published_at, id", ("published",))]
+            return companies, articles
