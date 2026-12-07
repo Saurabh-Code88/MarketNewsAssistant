@@ -1,0 +1,57 @@
+from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
+
+Nonempty = Annotated[str, Field(min_length=1)]
+
+
+class Company(BaseModel):
+    model_config = ConfigDict(strict=True)
+    ticker: Nonempty
+    name: Nonempty
+    aliases: list[str]
+
+
+class Article(BaseModel):
+    model_config = ConfigDict(strict=True)
+    id: Nonempty
+    version: Annotated[int, Field(ge=1, le=9223372036854775807)]
+    status: Literal["published", "withdrawn"]
+    headline: Nonempty
+    body: Nonempty
+    source: str
+    published_at: str
+
+    @field_validator("id", "headline", "body")
+    @classmethod
+    def not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("published_at")
+    @classmethod
+    def iso_date(cls, value: str) -> str:
+        # Do not accept Pydantic's numeric epoch coercion as ISO 8601.
+        datetime.fromisoformat(value)
+        return value
+
+
+class CompaniesPage(BaseModel):
+    companies: list[Company]
+
+
+class NewsPage(BaseModel):
+    model_config = ConfigDict(strict=True)
+    articles: list[object]
+    next_cursor: Nonempty | None
+
+
+class IngestRequest(BaseModel):
+    feed_url: HttpUrl
+
+
+class IngestResult(BaseModel):
+    stored: int
+    rejected: list[str]
