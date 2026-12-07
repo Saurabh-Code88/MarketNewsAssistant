@@ -7,6 +7,8 @@ from app.database import Database
 from app.ingestion import IngestionError, ingest
 from app.intelligence import analyze
 from app.schemas import SentimentResult
+from app.schemas import TimelineResult
+from app.reconciliation import reconcile
 from app.schemas import IngestRequest, IngestResult
 
 
@@ -44,6 +46,15 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
                 label, quote = result.sentiments[ticker]
                 results.append({"article_id": article.id, "sentiment": label, "quote": quote})
         return {"ticker": ticker, "articles": results}
+
+    @api.get("/companies/{ticker}/timeline", response_model=TimelineResult)
+    def timeline(ticker: str):
+        with lock:
+            companies, articles = database.intelligence_inputs()
+        ticker = ticker.upper()
+        if ticker not in {c.ticker for c in companies}:
+            raise HTTPException(status_code=404, detail="Company not found")
+        return {"ticker": ticker, "events": reconcile(articles, companies, ticker)}
 
     return api
 

@@ -164,7 +164,7 @@ def test_endpoint_updates_withdrawals(tmp_path, companies):
         db.save([], [news("Withdrawn.", version=3, status="withdrawn")])
         assert client.get("/companies/ALF/sentiment").json()["articles"] == []
         assert client.get("/companies/UNKNOWN/sentiment").status_code == 404
-        assert client.get("/companies/ALF/timeline").status_code == 404
+        assert client.get("/companies/ALF/timeline").json() == {"ticker": "ALF", "events": []}
 
 
 def test_supplied_dataset(tmp_path):

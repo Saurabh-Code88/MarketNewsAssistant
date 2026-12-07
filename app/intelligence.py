@@ -151,6 +151,15 @@ def polarity(text: str, status: str) -> set[str]:
     # Negated valenced terms do not imply their opposite.
     text = re.sub(r"\b(?:not|no|never)\s+(?:a\s+)?(?:strong|healthy|growth|loss|losses|weak|decline)\b", "", text, flags=re.I)
     text = re.sub(r"\b(?:did not|does not|not|never)\s+(?:fall|fell|decline|rise|grow|increase|decrease|win|lose)\b", "", text, flags=re.I)
+    # Direction is beneficial for profits/revenue, but adverse for losses/expenses.
+    metric = r"\b(profits?|revenue|sales|loss(?:es)?|expenses?)\b"
+    direction = r"\b(rose|grew|increased|surged|up|fell|declined|decreased|down|gir gaya|gira)\b"
+    pattern = metric + r"(?:(?!" + metric + r").){0,60}?" + direction
+    def financial_sign(match):
+        adverse_metric = match[1].lower().startswith(("loss", "expense"))
+        rising = match[3].lower() in {"rose", "grew", "increased", "surged", "up"}
+        return " healthy " if rising != adverse_metric else " setback "
+    text = re.sub(pattern, financial_sign, text, flags=re.I)
     negative = bool(NEGATIVE.search(text))
     positive = bool(POSITIVE.search(text) or re.search(r"\b(?:signed|won|wins|worth)\b.*\b(?:deal|order)|\b(?:deal|order)\b.*\bworth\b", text, re.I))
     # A bare profit noun is neutral; a decline in profit is negative.
@@ -217,6 +226,9 @@ def analyze(article: Article, companies: list[Company]) -> Intelligence:
                 qs = quantities(clause[:start])
             corrected = bool(re.search(r"\b(?:correction|corrected|revised|instead of|rather than)\b", clause, re.I))
             chosen = qs[0] if qs else None
+            if corrected:
+                typed = [q for q in qs if q.unit and q.unit not in {"%", "percent"}]
+                chosen = typed[0] if typed else chosen
             correction = re.search(r"\b(?:corrected|revised)\b.*?\bto\s+(.+)", clause, re.I)
             if correction and quantities(correction[1]):
                 chosen = quantities(correction[1])[0]

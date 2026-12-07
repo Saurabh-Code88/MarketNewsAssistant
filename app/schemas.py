@@ -66,3 +66,16 @@ class SentimentEvidence(BaseModel):
 class SentimentResult(BaseModel):
     ticker: str
     articles: list[SentimentEvidence]
+
+
+class TimelineEvent(BaseModel):
+    event_type: Literal["results", "recall", "order_win", "regulatory", "layoffs", "acquisition", "fire", "other"]
+    status: Literal["confirmed", "rumour", "denied"]
+    value: float | None
+    date: str
+    article_ids: list[str]
+
+
+class TimelineResult(BaseModel):
+    ticker: str
+    events: list[TimelineEvent]
