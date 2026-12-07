@@ -24,6 +24,12 @@ class Database:
                     source TEXT NOT NULL,
                     published_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS chat_sessions (
+                    session_id TEXT PRIMARY KEY NOT NULL, state TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS deleted_companies (
+                    ticker TEXT PRIMARY KEY NOT NULL
+                );
             """)
 
     @contextmanager
@@ -55,6 +61,24 @@ class Database:
         with self.connection() as conn:
             conn.execute("DELETE FROM articles")
             conn.execute("DELETE FROM companies")
+            conn.execute("DELETE FROM chat_sessions")
+            conn.execute("DELETE FROM deleted_companies")
+
+    def chat_state(self, session_id: str) -> dict:
+        with self.connection() as conn:
+            row = conn.execute("SELECT state FROM chat_sessions WHERE session_id = ?", (session_id,)).fetchone()
+            return json.loads(row[0]) if row else {}
+
+    def save_chat_state(self, session_id: str, state: dict, deleted: str | None = None):
+        with self.connection() as conn:
+            if deleted:
+                conn.execute("INSERT OR IGNORE INTO deleted_companies VALUES (?)", (deleted,))
+            conn.execute("INSERT INTO chat_sessions VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET state=excluded.state",
+                         (session_id, json.dumps(state)))
+
+    def is_deleted(self, ticker: str) -> bool:
+        with self.connection() as conn:
+            return conn.execute("SELECT 1 FROM deleted_companies WHERE ticker = ?", (ticker,)).fetchone() is not None
 
     def intelligence_inputs(self) -> tuple[list[Company], list[Article]]:
         with self.connection() as conn:

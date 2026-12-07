@@ -79,3 +79,16 @@ class TimelineEvent(BaseModel):
 class TimelineResult(BaseModel):
     ticker: str
     events: list[TimelineEvent]
+
+
+class ChatRequest(BaseModel):
+    session_id: Annotated[str, Field(min_length=1, max_length=200)]
+    message: Annotated[str, Field(min_length=1, max_length=10000)]
+
+
+class ChatResult(BaseModel):
+    intent: Literal["timeline", "sentiment", "compare", "delete", "cancelled", "clarify", "refuse", "out_of_scope"]
+    tickers: list[str]
+    reply: str
+    article_ids: list[str]
+    needs_confirmation: bool = False

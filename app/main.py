@@ -10,6 +10,8 @@ from app.schemas import SentimentResult
 from app.schemas import TimelineResult
 from app.reconciliation import reconcile
 from app.schemas import IngestRequest, IngestResult
+from app.schemas import ChatRequest, ChatResult
+from app.chat import respond
 
 
 def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
@@ -40,6 +42,8 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
         if ticker not in {c.ticker for c in companies}:
             raise HTTPException(status_code=404, detail="Company not found")
         results = []
+        if database.is_deleted(ticker):
+            return {"ticker": ticker, "articles": []}
         for article in articles:
             result = analyze(article, companies)
             if ticker in result.sentiments:
@@ -54,7 +58,12 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
         ticker = ticker.upper()
         if ticker not in {c.ticker for c in companies}:
             raise HTTPException(status_code=404, detail="Company not found")
-        return {"ticker": ticker, "events": reconcile(articles, companies, ticker)}
+        return {"ticker": ticker, "events": [] if database.is_deleted(ticker) else reconcile(articles, companies, ticker)}
+
+    @api.post("/chat", response_model=ChatResult)
+    def chat(request: ChatRequest):
+        with lock:
+            return respond(database, request.session_id, request.message)
 
     return api
 
