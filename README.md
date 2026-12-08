@@ -57,7 +57,15 @@ PowerShell ingestion equivalent:
 Invoke-RestMethod -Method Post -Uri http://localhost:8000/ingest -ContentType 'application/json' -Body '{"feed_url":"http://feed:9000"}'
 ```
 
-`docker compose config --quiet` passed. Container build/startup has **not been validated** on the authoring machine: Docker CLI/Compose are installed, but the Docker Desktop Linux daemon is unavailable. Configuration and documentation are not evidence of a successful image build.
+`docker compose config --quiet` passed in Session 08, when the authoring environment's Docker daemon was unavailable. **Developer-performed manual validation, reported 8 December 2026**, subsequently confirmed:
+
+- Compose image build and Python 3.12-slim dependency installation succeeded.
+- After stopping the previous local Python backend to free port 8000, both containers were running and healthy.
+- Ingestion using `http://feed:9000` stored 22 articles and rejected `n011`, `n017`, `n023`.
+- Kovrin timeline showed the corrected 21,000-unit recall and new order; contextual sentiment and comparison with Nimbus succeeded; investment advice returned `refuse`.
+- Backend restart succeeded, and timeline retrieval worked without reingestion, demonstrating persisted article data.
+
+These are developer-reported manual Docker results, separate from the historical automated evaluation. No container pytest run, Docker sample-checker run, deletion test, model-provider test, or container latency measurement is claimed.
 
 ## Alternative: local Python
 
@@ -197,6 +205,8 @@ Recorded Session 07 baseline:
 | Model calls / API cost | 0 / USD 0 |
 
 Session 08 revalidation: 223 tests passed and one optional integration was skipped (17.12 s); the sample checker exited 0; formal evaluation retained the same two failures. Compose configuration validation passed, but the Docker daemon was unavailable, so no container build/startup was validated. Baseline measurements and verification metadata were preserved.
+
+Session 09 final audit (8 December 2026): a clean local clone of commit `bf760c014712022e9fd295428ce1e416b69676ee` installed all pinned dependencies into a fresh virtual environment; `pip check` passed. With LLM disabled and a fresh explicit pytest temp directory, **223 tests passed and one optional live integration was skipped** (26.19 s). The initial attempt had Windows temp-directory ACL errors, not application assertion failures. Formal evaluation again retained the same two semantic failures without changing baseline records. Keyless Uvicorn HTTP startup, Swagger, all five schema routes, disposable reset and chat were verified on an ephemeral loopback port. Compose configuration passed. Docker runtime evidence is the separate developer-performed manual validation described above; no additional container tests are implied. Local main and the worktree were synchronized; no remote is configured, so remote synchronization was not verified. Documentation updates from this audit are intentionally uncommitted.
 
 Latency: 60 sequential in-process TestClient requests after six warmups, six companies and 22 stored articles. It includes routing/SQLite/reconciliation/serialization, excludes network/startup/ingestion; Python 3.12.6 on Windows, background load uncontrolled. Not a load test, container benchmark or large-corpus measurement. Raw timings and environment are recorded. New runs can differ.
 
